@@ -37,6 +37,8 @@
 
 仓库中的每个 C++ 代码围栏都会由 `tools/verify_examples.py` 提取。普通示例同时面向 GCC 和 Clang 编译运行，GitHub Actions 会在每次推送和 Pull Request 时执行全量检查。C++23 中支持不普遍的示例按特性测试宏检查能力，缺少能力会明确跳过；支持后的编译、链接、运行或输出错误仍会导致验证失败。
 
+在 [Verify examples](https://github.com/kwu130/cpp-new-features/actions/workflows/verify-examples.yml) 的运行摘要里查看「示例覆盖情况」。Ubuntu 默认 GCC 和 Clang 检查全仓，另用 GCC 16 检查 `docs/cpp23`。摘要逐项列出跳过原因和补测结果。每组示例至少要在一套工具链上通过，任何实际编译或运行失败仍会阻止 CI 通过。
+
 运行 `--list` 即可检查示例元数据、文件分组、相对链接和 Markdown 章节锚点，无需安装 C++ 编译器。
 
 示例源码保存在文档内，围栏的 `id` 用于识别程序，Modules 的多个围栏组成同一个程序。可以复制完整示例自行编译，也可以从仓库根目录只运行某个专题：

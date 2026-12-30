@@ -62,25 +62,18 @@ python3 tools/verify_examples.py --compiler g++ --path docs/cpp23
 
 工具链支持尚不普遍的示例携带 `requires="__cpp_lib_expected>=202202"` 这类元数据。验证器在相同标准模式下包含 `<version>` 检查特性宏；能力缺失时显示 `SKIP` 与要求，支持后仍正常编译链接、运行及检查输出。能力探测报错、示例编译失败或输出不匹配都会失败，不会被伪装成“不支持”。缺少宏时也不会改编成旧接口来取得通过。
 
-现有 Ubuntu CI 的 GCC/Clang 矩阵会自动提取本版示例。CI 的跳过项仍须阅读；两个编译器都跳过不表示该示例经过实际验证。
+## 如何确认哪些示例真正运行过
 
-## 初次新增 C++23 时的验证快照
+[Verify examples](https://github.com/kwu130/cpp-new-features/actions/workflows/verify-examples.yml) 保留 Ubuntu 默认 GCC 和 Clang 的全量检查，并用 `gcc:16` 容器单独验证本版全部示例。打开某次运行的「示例覆盖情况」，可以看到每套工具链的通过数、跳过数和逐项原因。
 
-以下记录对应初次新增 C++23 的历史版本；当前示例数量与结果请运行上面的命令确认。
+例如，默认两套工具链都没有声明 `__cpp_lib_mdspan >= 202207` 时，先看 GCC 16 一栏。只有成功编译、链接、运行并符合输出要求才算覆盖。三套工具链都跳过同一个示例时，覆盖检查会失败。某套工具链声明支持却验证失败时，其他工具链的成功也不能抵消这个错误。
 
-当时新增 14 篇专题、27 组示例，采用本机 Apple Clang 21 与自带标准库验证：**22 组通过、5 组跳过**。下列示例缺少所要求的特性宏，没有实际编译运行：
+本机安装了 Docker 时，可在仓库根目录复现补测：
 
-| 示例 | 所需支持声明 |
-| --- | --- |
-| cpp23-generator | `__cpp_lib_generator>=202207` |
-| cpp23-move-only-function | `__cpp_lib_move_only_function>=202110` |
-| cpp23-ranges-enumerate | `__cpp_lib_ranges_enumerate>=202302` |
-| cpp23-ranges-chunk | `__cpp_lib_ranges_chunk>=202202` |
-| cpp23-stacktrace | `__cpp_lib_stacktrace>=202011` |
-
-该次验证时全仓库有 166 组示例，实际为 **159 组通过、7 组跳过**；另两组是原有的 GCC 专用并行算法与 Modules。本机 g++ 仍为 Apple Clang，未完成真正的 GCC 验证，也未触发远程 CI。
-
-另外验证了 7 个能力检查与失败边界：支持时正常通过、缺少能力时明确跳过、非法要求拒绝、同组要求不一致拒绝、能力探测错误报错、支持后的编译错误报错、输出不符报错。Markdown 围栏、相对链接与章节锚点、示例元数据与 ID 保留检查以及 `git diff --check` 均通过。此快照不代表其他工具链的支持程度；换环境后重新执行上面的命令。
+```shell
+docker run --rm -v "$PWD:/src:ro" -w /src gcc:16 \
+  python3 tools/verify_examples.py --compiler g++ --jobs 2 --path docs/cpp23
+```
 
 ## 学习完成标准
 

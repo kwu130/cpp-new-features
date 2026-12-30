@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shlex
 import subprocess
@@ -391,9 +392,11 @@ def verification_results(examples: list[Example], compiler: str, jobs: int) -> I
         yield from pool.map(verify, examples)
 
 
-def verify_examples(examples: list[Example], compiler: str, jobs: int) -> None:
+def verify_examples(examples: list[Example], compiler: str, jobs: int) -> dict[str, str]:
+    results = {}
     passed = skipped = 0
     for status, example in zip(verification_results(examples, compiler, jobs), examples):
+        results[example.identifier] = status
         if status == "passed":
             passed += 1
             print(f"PASS {example.identifier}")
@@ -402,13 +405,16 @@ def verify_examples(examples: list[Example], compiler: str, jobs: int) -> None:
             reason = status.removeprefix("skipped")
             print(f"SKIP {example.identifier}{reason}")
     print(f"verified with {compiler}: {passed} passed, {skipped} skipped")
+    return results
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default="c++", help="compiler executable")
     parser.add_argument("--path", help="Markdown file, directory or part of a repository path")
-    parser.add_argument("--list", action="store_true", help="list examples without compiling")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--report", type=Path, help="write per-example results to a JSON file after success")
+    mode.add_argument("--list", action="store_true", help="list examples without compiling")
     parser.add_argument("-j", "--jobs", type=int, default=1, help="maximum concurrent examples (default: 1)")
     args = parser.parse_args()
     if args.jobs < 1:
@@ -421,7 +427,9 @@ def main() -> int:
                 requirement = f"\t{example.requires}" if example.requires else ""
                 print(f"{example.identifier}\t{example.standard}\t{example.source.relative_to(root)}{requirement}")
             return 0
-        verify_examples(examples, args.compiler, args.jobs)
+        results = verify_examples(examples, args.compiler, args.jobs)
+        if args.report:
+            args.report.write_text(json.dumps(results) + "\n", encoding="utf-8")
         return 0
     except (VerificationError, OSError, UnicodeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)

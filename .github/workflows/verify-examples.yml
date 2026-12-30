@@ -4,18 +4,50 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   examples:
+    name: examples (${{ matrix.label }})
     runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
     strategy:
       fail-fast: false
       matrix:
-        compiler: [g++, clang++]
+        include:
+          - { key: gcc, label: g++, compiler: g++, path: . }
+          - { key: clang, label: clang++, compiler: clang++, path: . }
+          - { key: gcc16, label: GCC 16 C++23, compiler: g++, path: docs/cpp23, image: 'gcc:16' }
+    outputs:
+      gcc: ${{ steps.verify.outputs.gcc }}
+      clang: ${{ steps.verify.outputs.clang }}
+      gcc16: ${{ steps.verify.outputs.gcc16 }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Show compiler version
         run: ${{ matrix.compiler }} --version
       - name: Test example verifier
+        if: matrix.key == 'gcc'
         run: python3 -m unittest discover -s tools -p 'test_*.py'
       - name: Compile and run Markdown examples
-        run: python3 -u tools/verify_examples.py --jobs 2 --compiler '${{ matrix.compiler }}'
+        id: verify
+        run: |
+          python3 -u tools/verify_examples.py --jobs 2 --compiler '${{ matrix.compiler }}' \
+            --path '${{ matrix.path }}' --report "$RUNNER_TEMP/results.json"
+          printf '%s=%s\n' '${{ matrix.key }}' "$(cat "$RUNNER_TEMP/results.json")" >> "$GITHUB_OUTPUT"
+
+  coverage:
+    needs: examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check combined example coverage
+        env:
+          REPORTS: ${{ toJSON(needs.examples.outputs) }}
+        run: python3 tools/check_coverage.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

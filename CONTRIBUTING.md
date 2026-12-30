@@ -67,4 +67,8 @@ python3 tools/verify_examples.py --compiler g++ --jobs 4
 
 确认 `g++ --version` 显示真正的 GCC；Apple Clang 的别名不能算作 GCC 验证。工具链专用示例的跳过项必须如实报告。验证器检查正文中行内相对链接的目标文件，以及本页和跨页的 `#` 式标题锚点。复杂 Markdown 和自定义 HTML 仍需检查实际渲染效果。
 
+需要保留逐项结果时，给验证命令加上 `--report results.json`。验证成功后会写入一行 JSON，键为示例 ID，值为 `passed` 或带原因的 `skipped (requires ...)`。验证失败时不写入新报告，请先检查退出码。
+
+CI 并行运行 Ubuntu 默认的 GCC、Clang 全量验证以及 GCC 16 的 C++23 补测。`tools/check_coverage.py` 将三份报告与本次提交的示例清单核对，在运行摘要列出跳过项。报告缺失、清单不一致或某个 ID 没有一次通过都会使检查失败。遇到共同跳过时，应核查特性宏和工具链支持，保留原有的编译与输出检查。
+
 提交信息使用英文 Conventional Commits 风格。
