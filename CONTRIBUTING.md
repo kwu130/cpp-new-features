@@ -44,6 +44,7 @@
 元数据位于 Markdown 围栏信息字符串中，渲染时不会进入正文；`cpp` 必须保持为第一个字段，以便渲染器继续识别 C++ 语法高亮。旧的 HTML 注释元数据仅由验证器兼容读取，不得用于新增或修改的示例。
 
 - `id` 在仓库内唯一；多文件示例通过相同 ID 和不同 `file` 组成一组。
+- `kind="single"` 只接受 `main.cpp`。本仓库的 `kind="modules"` 示例由同一篇文档里的 `math.cppm` 和 `main.cpp` 组成，两处除 `file` 外的元数据须一致。Modules 构建使用 GCC，不能限定为仅 Clang。未知字段会报错，以免拼错 `output` 或 `requires` 导致漏检。
 - `std` 只能是 `c++11`、`c++14`、`c++17`、`c++20` 或 `c++23`。
 - `compilers="all"` 表示同时面向 GCC 与 Clang，能力满足时都必须通过；缺少声明能力时须如实记录跳过。工具链敏感示例可以指定 `gcc`。
 - 支持尚不普遍的能力可以声明 `requires="__cpp_lib_expected>=202202"`，只允许一个标准特性测试宏的最低值比较。验证器在对应标准模式下包含 `<version>` 探测；不满足时明确跳过，不能计作通过。门槛须对应示例实际使用的接口：expected 基础为 202202，串联操作为 202211。不能为绕过真实编译错误随意添加要求，或用 fallback 替换要验证的特性。
@@ -55,14 +56,15 @@
 - 最小示例尽量只验证一个概念，输出直接反映它的行为。不要依赖未指定的移动后内容、对象布局、线程调度或容器增长次数。
 - 类型关系可以用 `static_assert`，运行期契约可以用 `assert`；预期失败的反例单独核对编译诊断，不能混入成功示例或放宽编译参数。
 
-提交前运行：
+提交前从仓库根目录运行（Python 3.9 或更高版本）。可以先用 `--list` 快速检查文档，再用 `--jobs` 指定并行数：
 
 ```shell
 python3 -m unittest discover -s tools -p 'test_*.py'
-python3 tools/verify_examples.py --compiler clang++
-python3 tools/verify_examples.py --compiler g++
+python3 tools/verify_examples.py --list
+python3 tools/verify_examples.py --compiler clang++ --jobs 4
+python3 tools/verify_examples.py --compiler g++ --jobs 4
 ```
 
-确认 `g++ --version` 显示真正的 GCC；Apple Clang 的别名不能算作 GCC 验证。工具链专用示例的跳过项必须如实报告。另需检查 Markdown 渲染结构及章节锚点，现有链接检查器仅检查相对目标文件是否存在。
+确认 `g++ --version` 显示真正的 GCC；Apple Clang 的别名不能算作 GCC 验证。工具链专用示例的跳过项必须如实报告。验证器检查正文中行内相对链接的目标文件，以及本页和跨页的 `#` 式标题锚点。复杂 Markdown 和自定义 HTML 仍需检查实际渲染效果。
 
 提交信息使用英文 Conventional Commits 风格。

@@ -6,7 +6,7 @@
 
 返回 -1、false 或空 optional 可以表示失败，但调用方未必知道原因。输出参数把值与状态分散到不同位置；异常适合某些边界，却不总符合“失败很常见，调用方应分支处理”的接口设计。
 
-C++23 的 expected<T, E> 在同一个对象里保存成功值 T 或错误 E。它不是异步 Future，也不会自动记录日志或强迫调用方检查。
+C++23 的 `expected<T, E>` 在同一个对象里保存成功值 `T` 或错误 `E`。它不是异步 Future，也不会自动记录日志或强迫调用方检查。
 
 ## 最小示例：成功返回值，失败返回原因
 
@@ -58,7 +58,9 @@ int main() {
 }
 ```
 
-本例检查了整个字符串是否消费完，避免把 42abc 当成成功。unexpected 明确选择错误分支，普通整数选择值分支；T 与 E 即使同型也仍需这种状态区分。optional 只有“有/无”，expected 增加可解释的错误。
+这里有两种判定失败的方式。输入 `"oops"` 时，`error` 是 `std::errc::invalid_argument`。输入 `"42abc"` 时，数字转换成功，但 `end` 停在 `a`，不满足整个字段都是整数的要求。详见 [C++17 字符转换的返回结果](../cpp17/charconv.md#返回结果的完整解释)。
+
+本例将两种失败都映射为 `"invalid integer"`。如果界面需要给出不同提示，可以用枚举作为错误类型，分别表示格式错误、数值越界和多余字符。即使 `T` 与 `E` 同型，`std::unexpected` 也能明确指定错误分支。
 
 本函数实际允许负整数；若业务要求正数，还要单独验证 value > 0。类型包装不会补上领域规则。
 
@@ -91,7 +93,7 @@ int main() {
 
 ## 注意事项与内部模型
 
-使用 `*result`、`result->member` 前先确认有值；error() 只在错误状态读取。value() 在错误状态会抛 bad_expected_access<E>，并非无异常读取。expected<void, E> 表示成功时无需返回数据。C++23 不支持 expected<T&, E>，若要借用对象应明确使用指针或 reference_wrapper 及其寿命契约。
+使用 `*result`、`result->member` 前先确认有值；error() 只在错误状态读取。`value()` 在错误状态会抛 `std::bad_expected_access<E>`。`expected<void, E>` 表示成功时无需返回数据。C++23 不支持 `expected<T&, E>`，若要借用对象应明确使用指针或 `reference_wrapper` 及其寿命契约。
 
 expected 始终保存值或错误，没有 variant 式的 valueless_by_exception 状态。内部通常是联合存储加状态，但布局不是标准保证；值/错误本身仍可能分配或抛异常。回调抛出的异常不会自动变成 E，要在明确的异常边界转换。
 

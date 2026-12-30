@@ -4,7 +4,7 @@
 
 ## 学习目标与传统转换接口的取舍
 
-C++14 的字符串流表达力强，但会携带区域设置和格式状态，且可能分配；`stoi` 一族接受字符串对象并用异常报告普通输入失败；`strtol` 一族依赖 C 风格终止和全局错误状态。协议解析和批量序列化通常更需要明确边界、无分配以及可直接检查的错误结果。
+在 C++14 中，字符串流能处理复杂格式，但会携带区域设置和格式状态，还可能分配内存。`stoi` 接受字符串对象，转换失败时会抛出异常。`strtol` 要求输入以空字符结尾，判断溢出还要检查 `errno`。如果输入只是网络报文中的一小段数字，能否直接指定起点和终点，在原地完成解析？
 
 C++17 的 `from_chars` 与 `to_chars` 在调用方提供的字符范围上工作，不跳过空白、不要求空字符结尾、不使用区域设置，也不通过异常报告格式错误。它们是低层转换原语，不负责字段切分、前缀识别或输出缓冲区增长。
 
@@ -98,11 +98,41 @@ int main() {
 
 ## 返回结果的完整解释
 
-成功时 `ec` 为空，`ptr` 指向第一个未消费字符。没有可匹配字符返回 `invalid_argument`，结果值保持未修改；超出目标类型范围返回 `result_out_of_range`。只检查错误码而不检查 `ptr == last` 会错误接受 `42xyz` 这样的部分输入。
+两个返回结构都包含指针 `ptr` 和类型为 `std::errc` 的 `ec`。以 `from_chars` 为例，先检查 `ec` 判断有没有得到数值，再检查 `ptr` 判断还剩哪些字符。下面先将 `value` 设为 `7`，观察两次解析失败后它的值和停止位置，再尝试把两位数写入只能容纳一位的缓冲区。
 
-`to_chars` 写入调用方缓冲区，不添加结尾空字符。空间不足返回 `value_too_large`，调用方应扩大缓冲区或按目标类型预留可靠上限。
+```cpp example id="cpp17-charconv-errors" std="c++17" file="main.cpp" kind="single" compilers="all" output="invalid overflow full"
+#include <cassert>
+#include <charconv>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <system_error>
 
-两个返回结构都刻意保持简单：指针给出已处理边界，`error_code` 给出无异常状态。失败不会抛出解析异常。对 `from_chars`，`invalid_argument` 时 `ptr == first`；范围错误时 `ptr` 仍指向匹配字符序列之后，便于调用方定位，但目标值不能当作成功结果使用。
+int main() {
+    int value = 7;
+    const std::string invalid = " 42";
+    const auto a = std::from_chars(invalid.data(), invalid.data() + invalid.size(), value);
+    assert(a.ec == std::errc::invalid_argument && a.ptr == invalid.data());
+    assert(value == 7);
+
+    const std::string large = std::to_string(std::numeric_limits<int>::max()) + "0ms";
+    const char* end = large.data() + large.size();
+    const auto b = std::from_chars(large.data(), end, value);
+    assert(b.ec == std::errc::result_out_of_range && b.ptr == end - 2);
+    assert(value == 7);
+
+    char buffer[1];
+    const auto c = std::to_chars(buffer, buffer + 1, 42);
+    assert(c.ec == std::errc::value_too_large && c.ptr == buffer + 1);
+    std::cout << "invalid overflow full\n";
+}
+```
+
+程序输出 `invalid overflow full`。三组断言分别检查以下行为。
+
+- `" 42"` 的首字符是空格，解析停在起点。两个数字都没有被读取。
+- 在 `int` 最大值的十进制表示后追加一个零，保证数值越界。解析仍会越过所有连续数字，停在 `m`。两次失败都保留了原值 `7`，不能把它当成解析结果。
+- 一个字符的位置放不下 `42`。写入失败时应扩大缓冲区重试，不能把缓冲区当作有效前缀。成功时也不会自动添加 `\0`。
 
 对整数 `to_chars`，基数同样为 2 到 36，超过 9 的数字使用小写拉丁字母表示。无符号目标没有负号；有符号负数先输出 `-` 再输出幅值。缓冲区范围必须有效且不与被读取对象形成违反接口要求的重叠。
 
@@ -148,10 +178,6 @@ int main() {
 
 这也意味着更多责任落在调用方：决定是否允许空白、正号、前缀、部分消费和单位后缀，管理输出缓冲区，并把错误码映射成领域诊断。底层协议解析器通常值得集中封装这些策略，而不是在每个调用点重复指针运算。
 
-## 示例解析与测试清单
-
-示例同时检查错误码和完整消费，再把整数以十六进制写入固定缓冲区，并通过返回指针构造精确长度视图。测试至少覆盖空输入、正负边界、溢出、非法字符、部分输入、最小缓冲区和不同基数。
-
 ## 转换结果速查
 
 | 情况 | `ptr` / `ec` 语义 |
@@ -167,6 +193,8 @@ int main() {
 | 输出空间不足 | `value_too_large`，调用方需扩大缓冲区 |
 | 浮点格式 | 受 `chars_format` 与标准库实现成熟度影响 |
 
+如果调用方需要区分“不是整数”“超出范围”和“存在多余字符”，可以把错误码和停止位置转换为应用自己的错误类型。参见 [C++23 中用 `expected` 返回解析结果](../cpp23/expected.md#实际应用从文本读取整数)。
+
 ## 运行本篇示例
 
 源码保存在本文的完整 `cpp` 围栏中。以下命令从仓库根目录执行，提取并验证本篇全部示例：
@@ -178,7 +206,7 @@ python3 tools/verify_examples.py --compiler clang++ --path docs/cpp17/charconv.m
 ## 权威资料
 
 - [P0067R5：字符转换](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2016/p0067r5.html)
-- [工作草案：Primitive numeric conversions](https://eel.is/c++draft/charconv)
+- 工作草案中的 [`from_chars` 输入转换](https://eel.is/c++draft/charconv.from.chars)与 [`to_chars` 输出转换](https://eel.is/c++draft/charconv.to.chars)
 - [CPP17 版本变化或工作草案总览](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0636r3.html)
 
 提案用于理解设计动机和最初采用的方案；规范性行为应以对应标准版本和后续缺陷修正后的工作草案为准。

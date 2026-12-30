@@ -26,6 +26,7 @@
 | 不想在每条退出路径手动 delete | [智能指针](docs/cpp11/smart-pointers.md) |
 | 想把一小段操作交给算法或回调 | [Lambda](docs/cpp11/lambdas.md) |
 | 函数可能没有结果，或者需要返回失败原因 | [optional](docs/cpp17/vocabulary-types.md)、[expected](docs/cpp23/expected.md) |
+| 想区分数字解析失败、溢出和只读到数字前缀 | [from_chars 与 to_chars](docs/cpp17/charconv.md#返回结果的完整解释) |
 | 看不懂参数包、索引展开和折叠 | [参数包](docs/cpp11/templates.md)、[整数序列](docs/cpp14/integer-sequence.md)、[折叠表达式](docs/cpp17/fold-expressions.md) |
 | 想让模板只接受合适的类型 | [Concepts](docs/cpp20/concepts.md) |
 | 想过滤、转换一组数据 | [Ranges](docs/cpp20/ranges.md) |
@@ -36,18 +37,20 @@
 
 仓库中的每个 C++ 代码围栏都会由 `tools/verify_examples.py` 提取。普通示例同时面向 GCC 和 Clang 编译运行，GitHub Actions 会在每次推送和 Pull Request 时执行全量检查。C++23 中支持不普遍的示例按特性测试宏检查能力，缺少能力会明确跳过；支持后的编译、链接、运行或输出错误仍会导致验证失败。
 
-验证器还会检查相对链接的目标文件是否存在。
+运行 `--list` 即可检查示例元数据、文件分组、相对链接和 Markdown 章节锚点，无需安装 C++ 编译器。
 
 示例源码保存在文档内，围栏的 `id` 用于识别程序，Modules 的多个围栏组成同一个程序。可以复制完整示例自行编译，也可以从仓库根目录只运行某个专题：
 
 ```shell
 python3 tools/verify_examples.py --list
 python3 tools/verify_examples.py --compiler clang++ --path docs/cpp11/move-semantics.md
-python3 tools/verify_examples.py --compiler clang++
-python3 tools/verify_examples.py --compiler g++
+python3 tools/verify_examples.py --compiler clang++ --jobs 4
+python3 tools/verify_examples.py --compiler g++ --jobs 4
 ```
 
-`--path` 同样接受版本目录。验证器使用各示例指定的 C++ 标准，核对退出状态和声明的输出。GCC 专用的并行算法与 Modules 示例会在 Clang 下跳过；macOS 上名为 `g++` 的命令也可能是 Apple Clang，运行前用 `--version` 确认，不能把两次 Clang 验证当作双编译器验证。
+`--path` 同样接受版本目录，例如 `--path docs/cpp20`。默认逐组验证，`--jobs 4` 最多同时验证四组，结果仍按文档顺序显示。内存有限时可以调小并行数。
+
+验证器使用各示例指定的 C++ 标准，核对退出状态和声明的输出。GCC 专用的并行算法与 Modules 示例会在 Clang 下跳过；macOS 上名为 `g++` 的命令也可能是 Apple Clang，运行前用 `--version` 确认，不能把两次 Clang 验证当作双编译器验证。
 
 ## 特性速查
 

@@ -3,10 +3,114 @@
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from io import StringIO
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 import verify_examples as verifier
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        verifier.compiler_family.cache_clear()
+        self.addCleanup(verifier.compiler_family.cache_clear)
+        self.example = verifier.Example(
+            identifier="demo", standard="c++20", kind="single",
+            compilers="all", source=Path("demo.md"), line=8,
+            files={"main.cpp": "int main() {}\n"}, output="ok",
+        )
+        self.success = subprocess.CompletedProcess([], 0, "ok\n", "")
+
+    def test_compiler_identity_is_cached_and_apple_alias_is_clang(self):
+        version = subprocess.CompletedProcess([], 0, "Apple clang version 21", "")
+        with patch.object(verifier, "run_command", return_value=version) as run:
+            self.example.compilers = "gcc"
+            with redirect_stdout(StringIO()) as log:
+                verifier.verify_examples([self.example] * 3, "g++", 2)
+            run.assert_called_once_with(["g++", "--version"], None, timeout=10)
+            self.assertIn("0 passed, 3 skipped", log.getvalue())
+
+    def test_failed_or_unknown_compiler_is_not_assumed_to_be_gcc(self):
+        for code, banner in ((1, "g++"), (0, "unrecognized tool")):
+            with self.subTest(code=code), patch.object(
+                verifier, "run_command", return_value=subprocess.CompletedProcess([], code, banner, "")
+            ), self.assertRaises(verifier.VerificationError):
+                verifier.compiler_family("c++")
+
+    def test_gcc_module_interface_is_built_before_linking_and_execution(self):
+        self.example.kind = "modules"
+        self.example.files["math.cppm"] = "export module math;\n"
+        banner = subprocess.CompletedProcess([], 0, "g++ (Ubuntu) 14", "")
+        with patch.object(verifier, "run_command", side_effect=[banner] + [self.success] * 3) as run:
+            self.assertEqual(verifier.verify_one(self.example, "g++"), "passed")
+        _, interface, link, execute = run.call_args_list
+        self.assertIn("-fmodules-ts", interface.args[0])
+        self.assertEqual(interface.args[0][-4:], ["-c", "math.cppm", "-o", "math.o"])
+        self.assertIn("math.o", link.args[0])
+        self.assertEqual(link.args[0][-1], execute.args[0][0])
+        self.assertEqual(execute.kwargs["timeout"], 10)
+
+    def test_serial_mode_stops_at_first_failure(self):
+        with patch.object(verifier, "verify_one", side_effect=verifier.VerificationError("bad output")) as verify, \
+                self.assertRaisesRegex(verifier.VerificationError, "bad output"):
+            verifier.verify_examples([self.example] * 3, "c++", 1)
+        self.assertEqual(verify.call_count, 1)
+
+    def test_module_build_stops_at_failed_interface_and_shows_command(self):
+        self.example.kind = "modules"
+        self.example.files["math.cppm"] = "export module math;\n"
+        failure = subprocess.CompletedProcess([], 1, "", "bad interface")
+        with patch.object(verifier, "compiler_family", return_value="gcc"), \
+                patch.object(verifier, "run_command", return_value=failure) as run, \
+                self.assertRaisesRegex(verifier.VerificationError, "math.cppm -o math.o") as raised:
+            verifier.verify_one(self.example, "g++")
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("bad interface", str(raised.exception))
+
+    def test_timeouts_include_example_location_and_command(self):
+        for stage, seconds in (("compile", 30), ("execute", 10)):
+            results = [subprocess.TimeoutExpired("cmd", seconds)]
+            if stage == "execute":
+                results.insert(0, self.success)
+            with self.subTest(stage=stage), patch.object(verifier, "compiler_family", return_value="clang"), \
+                    patch.object(subprocess, "run", side_effect=results), \
+                    self.assertRaisesRegex(verifier.VerificationError, f"demo.md:8: demo timed out after {seconds}s"):
+                verifier.verify_one(self.example, "clang++")
+
+    def test_parallel_results_follow_input_order_even_if_second_finishes_first(self):
+        ready = Event()
+
+        def check(example, compiler):
+            if example.identifier == "demo":
+                self.assertTrue(ready.wait(5))
+                return "passed"
+            ready.set()
+            return "skipped (requires gcc)"
+
+        examples = [self.example, replace(self.example, identifier="second")]
+        with patch.object(verifier, "compiler_family", return_value="clang"), \
+                patch.object(verifier, "verify_one", side_effect=check), redirect_stdout(StringIO()) as log:
+            verifier.verify_examples(examples, "clang++", 2)
+        self.assertEqual(log.getvalue().splitlines(), [
+            "PASS demo", "SKIP second (requires gcc)", "verified with clang++: 1 passed, 1 skipped",
+        ])
+
+    def test_parallel_output_mismatch_is_not_a_skip(self):
+        failure = subprocess.CompletedProcess([], 0, "ok \n", "")
+        with patch.object(verifier, "compiler_family", return_value="clang"), \
+                patch.object(verifier, "run_command", side_effect=[self.success, failure]), \
+                self.assertRaisesRegex(verifier.VerificationError, "demo.md:8: demo output mismatch"):
+            verifier.verify_examples([self.example], "clang++", 2)
+
+    def test_invalid_parallelism_rejected_before_collection(self):
+        with patch("sys.argv", ["verify_examples.py", "-j", "0"]), redirect_stderr(StringIO()) as log, \
+                self.assertRaises(SystemExit) as raised:
+            verifier.main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--jobs", log.getvalue())
 
 
 class StacktraceLinkTests(unittest.TestCase):

@@ -9,14 +9,20 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
+from urllib.parse import unquote
 
 
 META_RE = re.compile(r'^\s*<!--\s*example\s+(.+?)\s*-->\s*$')
-FENCE_RE = re.compile(r'^\s*```([^\s`]*)?(?:\s+(.*?))?\s*$')
-LINK_RE = re.compile(r'(?<!!)(?<!`)\[[^\]]+\]\(([^)]+)\)')
+FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s+(.+)$")
+INLINE_CODE_RE = re.compile(r"(`+)[^`]+?\1")
+LINK_RE = re.compile(r'(?<!!)\[([^\]]+)\]\(([^)]+)\)')
+EXAMPLE_FILES = {"single": {"main.cpp"}, "modules": {"math.cppm", "main.cpp"}}
 VALID_STANDARDS = {"c++11", "c++14", "c++17", "c++20", "c++23"}
 REQUIREMENT_RE = re.compile(r"(__cpp(?:_lib)?_[a-z0-9_]+)>=(\d+)L?")
 
@@ -55,102 +61,157 @@ def parse_metadata(raw: str, source: Path, line: int) -> dict[str, str]:
 
 
 def markdown_files(root: Path, selected: str | None) -> list[Path]:
-    files = sorted(root.rglob("*.md"))
-    if selected is None:
-        return files
-    needle = Path(selected)
-    return [path for path in files if needle in (path, *path.parents) or selected in str(path)]
+    target = (root / selected).resolve() if selected else root
+    if not target.is_relative_to(root):
+        raise VerificationError(f"path escapes repository: {selected}")
+    if target.is_file() and target.suffix == ".md":
+        return [target]
+    if target.is_dir():
+        candidates = target.rglob("*.md")
+    else:
+        # Retain substring selection for short queries such as "move-semantics".
+        candidates = (p for p in root.rglob("*.md") if selected in str(p.relative_to(root)))
+    files = []
+    for path in candidates:
+        if not path.resolve().is_relative_to(root):
+            raise VerificationError(f"path escapes repository: {path}")
+        if path.is_file():
+            files.append(path)
+    return sorted(files)
 
 
-def validate_links(root: Path, files: list[Path]) -> None:
-    for path in files:
-        in_fence = False
-        for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            if line.strip().startswith("```"):
-                in_fence = not in_fence
-                continue
-            if in_fence:
-                continue
-            for match in LINK_RE.finditer(line):
-                destination = match.group(1).strip()
-                if destination.startswith(("#", "http://", "https://", "mailto:")):
-                    continue
-                relative = destination.split("#", 1)[0]
-                target = (path.parent / relative).resolve()
-                try:
-                    target.relative_to(root.resolve())
-                except ValueError as error:
-                    raise VerificationError(f"{path}:{line_number}: link escapes repository: {destination}") from error
-                if not target.exists():
-                    raise VerificationError(f"{path}:{line_number}: broken relative link: {destination}")
+@dataclass
+class CodeBlock:
+    line: int
+    info: str
+    body: str
+    comment: tuple[int, str] | None
+
+
+@dataclass
+class Document:
+    blocks: list[CodeBlock] = field(default_factory=list)
+    anchors: set[str] = field(default_factory=set)
+    links: list[tuple[int, str]] = field(default_factory=list)
+
+
+def scan_document(path: Path) -> Document:
+    """Index the repository's ATX headings, inline links and fenced code in one pass."""
+    document = Document()
+    lines = iter(enumerate(path.read_text(encoding="utf-8").splitlines(), 1))
+    comment = None
+    for number, line in lines:
+        fence = FENCE_RE.match(line)
+        if fence:
+            marker, info = fence.groups()
+            # Only a matching marker at least as long can close a fenced block.
+            closing = re.compile(r"^ {0,3}" + marker + marker[0] + r"*\s*$")
+            body = []
+            for _, content in lines:
+                if closing.match(content):
+                    break
+                body.append(content)
+            else:
+                raise VerificationError(f"{path}:{number}: unclosed code fence")
+            fields = info.split(maxsplit=1)
+            if fields and fields[0] == "cpp":
+                metadata = fields[1].strip() if len(fields) > 1 else ""
+                document.blocks.append(CodeBlock(number, metadata, "\n".join(body) + "\n", comment))
+            comment = None
+            continue
+        meta = META_RE.match(line)
+        if meta:
+            comment = (number, meta.group(1))
+            continue
+        if not line.strip():
+            continue
+        comment = None
+        heading = HEADING_RE.match(line)
+        if heading:
+            title = re.sub(r"\s+#+$", "", heading.group(1).strip())
+            title = LINK_RE.sub(lambda match: match.group(1), title)
+            base = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+            anchor = base
+            suffix = 0
+            while anchor in document.anchors:
+                suffix += 1
+                anchor = f"{base}-{suffix}"
+            document.anchors.add(anchor)
+        for match in LINK_RE.finditer(INLINE_CODE_RE.sub("code", line)):
+            destination = match.group(2).strip()
+            if not destination.startswith(("https://", "http://", "mailto:")):
+                document.links.append((number, destination))
+    return document
+
+
+def validate_links(root: Path, documents: dict[Path, Document]) -> None:
+    anchors = {path: doc.anchors for path, doc in documents.items()}
+    for path, document in documents.items():
+        for number, destination in document.links:
+            relative, _, fragment = destination.partition("#")
+            target = (path.parent / unquote(relative)).resolve() if relative else path
+            if not target.is_relative_to(root):
+                raise VerificationError(f"{path}:{number}: link escapes repository: {destination}")
+            if not target.exists():
+                raise VerificationError(f"{path}:{number}: broken relative link: {destination}")
+            if fragment and target.suffix == ".md" and target.is_file():
+                # A --path selection may link to a chapter outside the selected files.
+                if target not in anchors:
+                    anchors[target] = scan_document(target).anchors
+                if unquote(fragment) not in anchors[target]:
+                    raise VerificationError(f"{path}:{number}: broken heading link: {destination}")
+
+
+def block_metadata(path: Path, block: CodeBlock) -> tuple[int, dict[str, str]]:
+    if block.info:
+        parts = block.info.split(maxsplit=1)
+        if len(parts) != 2 or parts[0] != "example":
+            raise VerificationError(f"{path}:{block.line}: invalid cpp fence info; expected 'example key=value ...'")
+        if block.comment:
+            raise VerificationError(f"{path}:{block.line}: cpp fence has both comment and inline metadata")
+        line, raw = block.line, parts[1]
+    elif block.comment:
+        line, raw = block.comment
+    else:
+        raise VerificationError(f"{path}:{block.line}: cpp fence has no example metadata")
+
+    metadata = parse_metadata(raw, path, line)
+    required = {"id", "std", "file", "kind", "compilers"}
+    missing = sorted(required - metadata.keys())
+    if missing:
+        raise VerificationError(f"{path}:{line}: missing metadata: {', '.join(missing)}")
+    unknown = sorted(metadata.keys() - required - {"output", "requires"})
+    if unknown:
+        raise VerificationError(f"{path}:{line}: unknown metadata: {', '.join(unknown)}")
+    if not metadata["id"].strip() or any(c in metadata["id"] for c in "/\\\0"):
+        raise VerificationError(f"{path}:{line}: invalid example ID {metadata['id']!r}")
+    if metadata["std"] not in VALID_STANDARDS:
+        raise VerificationError(f"{path}:{line}: unsupported standard {metadata['std']!r}")
+    if metadata["compilers"] not in {"all", "gcc", "clang"}:
+        raise VerificationError(f"{path}:{line}: invalid compilers value")
+    kind = metadata["kind"]
+    if kind not in EXAMPLE_FILES:
+        raise VerificationError(f"{path}:{line}: unknown kind {kind!r}")
+    if kind == "modules" and metadata["compilers"] == "clang":
+        raise VerificationError(f"{path}:{line}: modules cannot be verified with clang only")
+    if metadata["file"] not in EXAMPLE_FILES[kind]:
+        raise VerificationError(f"{path}:{line}: invalid filename {metadata['file']!r} for {kind}")
+    if "requires" in metadata and not REQUIREMENT_RE.fullmatch(metadata["requires"]):
+        raise VerificationError(
+            f"{path}:{line}: requires must be a feature macro comparison, e.g. __cpp_lib_expected>=202202"
+        )
+    return line, metadata
 
 
 def collect_examples(root: Path, selected: str | None) -> list[Example]:
+    root = root.resolve()
+    documents = {path: scan_document(path) for path in markdown_files(root, selected)}
+    validate_links(root, documents)
     groups: dict[str, Example] = {}
-    files = markdown_files(root, selected)
-    validate_links(root, files)
-    for path in files:
-        lines = path.read_text(encoding="utf-8").splitlines()
-        pending: tuple[dict[str, str], int] | None = None
-        index = 0
-        while index < len(lines):
-            meta_match = META_RE.match(lines[index])
-            if meta_match:
-                pending = (parse_metadata(meta_match.group(1), path, index + 1), index + 1)
-                index += 1
-                continue
-            fence_match = FENCE_RE.match(lines[index])
-            if not fence_match:
-                if lines[index].strip() and pending is not None:
-                    pending = None
-                index += 1
-                continue
-            language = fence_match.group(1) or ""
-            fence_info = fence_match.group(2)
-            if fence_info is not None:
-                fence_info = fence_info.strip() or None
-            fence_line = index + 1
-            index += 1
-            body: list[str] = []
-            while index < len(lines) and not lines[index].strip().startswith("```"):
-                body.append(lines[index])
-                index += 1
-            if index == len(lines):
-                raise VerificationError(f"{path}:{fence_line}: unclosed code fence")
-            index += 1
-            if language != "cpp":
-                pending = None
-                continue
-            inline_metadata: dict[str, str] | None = None
-            if fence_info is not None:
-                marker, separator, raw_metadata = fence_info.partition(" ")
-                if marker != "example" or not separator or not raw_metadata.strip():
-                    raise VerificationError(
-                        f"{path}:{fence_line}: invalid cpp fence info; expected 'example key=value ...'"
-                    )
-                inline_metadata = parse_metadata(raw_metadata, path, fence_line)
-            if pending is not None and inline_metadata is not None:
-                raise VerificationError(
-                    f"{path}:{fence_line}: cpp fence has both comment and inline metadata"
-                )
-            if inline_metadata is not None:
-                metadata, meta_line = inline_metadata, fence_line
-            elif pending is not None:
-                metadata, meta_line = pending
-            else:
-                raise VerificationError(f"{path}:{fence_line}: cpp fence has no example metadata")
-            pending = None
-            required = {"id", "std", "file", "kind", "compilers"}
-            missing = sorted(required - metadata.keys())
-            if missing:
-                raise VerificationError(f"{path}:{meta_line}: missing metadata: {', '.join(missing)}")
-            if metadata["std"] not in VALID_STANDARDS:
-                raise VerificationError(f"{path}:{meta_line}: unsupported standard {metadata['std']!r}")
-            if metadata["compilers"] not in {"all", "gcc", "clang"}:
-                raise VerificationError(f"{path}:{meta_line}: invalid compilers value")
+    for path, document in documents.items():
+        for block in document.blocks:
+            meta_line, metadata = block_metadata(path, block)
             requirement = metadata.get("requires")
-            if requirement is not None and REQUIREMENT_RE.fullmatch(requirement) is None:
-                raise VerificationError(f"{path}:{meta_line}: requires must be a feature macro comparison, e.g. __cpp_lib_expected>=202202")
             identifier = metadata["id"]
             example = groups.get(identifier)
             if example is None:
@@ -171,29 +232,45 @@ def collect_examples(root: Path, selected: str | None) -> list[Example]:
                 or example.compilers != metadata["compilers"]
                 or example.source != path
                 or example.requires != requirement
+                or example.output != metadata.get("output")
             ):
-                raise VerificationError(f"{path}:{meta_line}: inconsistent or cross-document duplicate ID {identifier!r}")
+                raise VerificationError(
+                    f"{path}:{meta_line}: inconsistent or cross-document duplicate ID {identifier!r} "
+                    f"(first declared at {example.source}:{example.line})"
+                )
             filename = metadata["file"]
             if filename in example.files:
                 raise VerificationError(f"{path}:{meta_line}: duplicate file {filename!r} in {identifier!r}")
-            if ".." in Path(filename).parts or Path(filename).is_absolute():
-                raise VerificationError(f"{path}:{meta_line}: unsafe example filename {filename!r}")
-            example.files[filename] = "\n".join(body) + "\n"
+            example.files[filename] = block.body
+    for example in groups.values():
+        missing = EXAMPLE_FILES[example.kind] - example.files.keys()
+        if missing:
+            raise VerificationError(
+                f"{example.source}:{example.line}: {example.identifier} missing files: {', '.join(sorted(missing))}"
+            )
     if not groups:
         raise VerificationError("no examples matched the requested selection")
     return list(groups.values())
 
 
+def run_command(command: list[str], cwd: Path | None, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise VerificationError(f"timed out after {timeout}s: {shlex.join(command)}") from error
+
+
+@lru_cache(maxsize=None)
 def compiler_family(compiler: str) -> str:
-    result = subprocess.run(
-        [compiler, "--version"], text=True, capture_output=True, timeout=10, check=False
-    )
+    result = run_command([compiler, "--version"], None, timeout=10)
     identity = (result.stdout + result.stderr).lower()
-    return "clang" if "clang" in identity else "gcc"
-
-
-def run_command(command: list[str], cwd: Path, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=timeout, check=False)
+    if result.returncode != 0:
+        raise VerificationError(f"{compiler} --version failed:\n{result.stdout}{result.stderr}")
+    if "clang" in identity:
+        return "clang"
+    if any(marker in identity for marker in ("gcc", "g++", "free software foundation")):
+        return "gcc"
+    raise VerificationError(f"unrecognized compiler: {compiler}\n{result.stdout}{result.stderr}")
 
 
 @lru_cache(maxsize=None)
@@ -211,7 +288,9 @@ def supports_feature(compiler: str, standard: str, requirement: str) -> bool:
         )
         result = run_command([compiler, f"-std={standard}", "-E", "-P", str(probe)], work)
         if result.returncode != 0:
-            raise VerificationError(f"feature probe failed for {compiler} ({standard}):\n{result.stdout}{result.stderr}")
+            raise VerificationError(
+                f"feature probe failed for {compiler} ({standard}):\n{result.stdout}{result.stderr}"
+            )
         return "CPP_DOC_FEATURE_AVAILABLE" in result.stdout.splitlines()
 
 
@@ -245,77 +324,95 @@ def stacktrace_link_flags(compiler: str, standard: str) -> tuple[str, ...]:
         )
 
 
-def verify_one(example: Example, compiler: str) -> str:
-    family = compiler_family(compiler)
-    if example.compilers not in {"all", family}:
-        return "skipped"
-    if example.requires is not None and not supports_feature(compiler, example.standard, example.requires):
-        return f"skipped (requires {example.requires})"
+def compile_example(example: Example, compiler: str, family: str, work: Path) -> Path:
+    executable = work / "example"
+    common = [compiler, f"-std={example.standard}", "-Wall", "-Wextra", "-pedantic"]
+    requirement = example.requires or ""
+    if family == "clang" and requirement.startswith("__cpp_lib_forward_like>="):
+        # Clang's builtin can bypass return-type deduction in libstdc++ 14.
+        # Use the actual library definition: llvm/llvm-project#64029.
+        common.append("-fno-builtin-std-forward_like")
     link_flags = ()
-    if example.requires is not None and example.requires.startswith("__cpp_lib_stacktrace>="):
+    if requirement.startswith("__cpp_lib_stacktrace>="):
         link_flags = stacktrace_link_flags(compiler, example.standard)
-    with tempfile.TemporaryDirectory(prefix=f"cpp-doc-{example.identifier}-") as directory:
-        work = Path(directory)
-        for filename, content in example.files.items():
-            target = work / filename
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-        executable = work / "example"
-        common = [compiler, f"-std={example.standard}", "-Wall", "-Wextra", "-pedantic"]
-        if family == "clang" and example.requires is not None and example.requires.startswith("__cpp_lib_forward_like>="):
-            # Clang's builtin can bypass return-type deduction in libstdc++ 14.
-            # Use the actual library definition: llvm/llvm-project#64029.
-            common.append("-fno-builtin-std-forward_like")
-        if example.kind == "single":
-            if set(example.files) != {"main.cpp"}:
-                raise VerificationError(f"{example.source}:{example.line}: single example must contain main.cpp only")
-            command = common + ["main.cpp", "-pthread", *link_flags, "-o", str(executable)]
-            result = run_command(command, work)
-        elif example.kind == "modules":
-            if family != "gcc":
-                return "skipped"
-            required = {"math.cppm", "main.cpp"}
-            if set(example.files) != required:
-                raise VerificationError(f"{example.source}:{example.line}: modules example requires math.cppm and main.cpp")
-            module = run_command(common + ["-fmodules-ts", "-x", "c++", "-c", "math.cppm", "-o", "math.o"], work)
-            if module.returncode != 0:
-                result = module
-                command = common + ["-fmodules-ts", "-x", "c++", "-c", "math.cppm"]
-            else:
-                command = common + ["-fmodules-ts", "main.cpp", "math.o", "-o", str(executable)]
-                result = run_command(command, work)
-        else:
-            raise VerificationError(f"{example.source}:{example.line}: unknown kind {example.kind!r}")
+
+    if example.kind == "modules":
+        common.append("-fmodules-ts")
+        commands = [
+            common + ["-x", "c++", "-c", "math.cppm", "-o", "math.o"],
+            common + ["main.cpp", "math.o", *link_flags, "-o", str(executable)],
+        ]
+    else:
+        commands = [common + ["main.cpp", "-pthread", *link_flags, "-o", str(executable)]]
+    for command in commands:
+        result = run_command(command, work)
         if result.returncode != 0:
-            details = result.stdout + result.stderr
             raise VerificationError(
-                f"{example.source}:{example.line}: {example.identifier} failed to compile\n"
-                f"command: {' '.join(command)}\n{details}"
+                f"failed to compile\ncommand: {shlex.join(command)}\n{result.stdout}{result.stderr}"
             )
-        try:
+    return executable
+
+
+def verify_one(example: Example, compiler: str) -> str:
+    location = f"{example.source}:{example.line}: {example.identifier}"
+    try:
+        family = compiler_family(compiler)
+        if example.compilers not in {"all", family}:
+            return f"skipped (requires {example.compilers})"
+        if example.kind == "modules" and family != "gcc":
+            return "skipped (requires gcc)"
+        if example.requires and not supports_feature(compiler, example.standard, example.requires):
+            return f"skipped (requires {example.requires})"
+
+        with tempfile.TemporaryDirectory(prefix="cpp-doc-example-") as directory:
+            work = Path(directory)
+            for filename, content in example.files.items():
+                (work / filename).write_text(content, encoding="utf-8")
+            executable = compile_example(example, compiler, family, work)
             execution = run_command([str(executable)], work, timeout=10)
-        except subprocess.TimeoutExpired as error:
-            raise VerificationError(f"{example.source}:{example.line}: {example.identifier} timed out") from error
         if execution.returncode != 0:
-            raise VerificationError(
-                f"{example.source}:{example.line}: {example.identifier} exited with {execution.returncode}\n"
-                f"{execution.stdout}{execution.stderr}"
-            )
+            raise VerificationError(f"exited with {execution.returncode}\n{execution.stdout}{execution.stderr}")
         actual = execution.stdout.rstrip("\n")
         if example.output is not None and actual != example.output:
-            raise VerificationError(
-                f"{example.source}:{example.line}: {example.identifier} output mismatch\n"
-                f"expected: {example.output!r}\nactual: {actual!r}"
-            )
+            raise VerificationError(f"output mismatch\nexpected: {example.output!r}\nactual: {actual!r}")
+    except (VerificationError, OSError, UnicodeError) as error:
+        raise VerificationError(f"{location} {error}") from error
     return "passed"
+
+
+def verification_results(examples: list[Example], compiler: str, jobs: int) -> Iterator[str]:
+    verify = partial(verify_one, compiler=compiler)
+    if jobs == 1:
+        yield from map(verify, examples)
+        return
+    # Probe once before starting workers. Pool.map preserves document order.
+    compiler_family(compiler)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        yield from pool.map(verify, examples)
+
+
+def verify_examples(examples: list[Example], compiler: str, jobs: int) -> None:
+    passed = skipped = 0
+    for status, example in zip(verification_results(examples, compiler, jobs), examples):
+        if status == "passed":
+            passed += 1
+            print(f"PASS {example.identifier}")
+        else:
+            skipped += 1
+            reason = status.removeprefix("skipped")
+            print(f"SKIP {example.identifier}{reason}")
+    print(f"verified with {compiler}: {passed} passed, {skipped} skipped")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default="c++", help="compiler executable")
-    parser.add_argument("--path", help="only verify Markdown paths containing this value")
+    parser.add_argument("--path", help="Markdown file, directory or part of a repository path")
     parser.add_argument("--list", action="store_true", help="list examples without compiling")
+    parser.add_argument("-j", "--jobs", type=int, default=1, help="maximum concurrent examples (default: 1)")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be a positive integer")
     root = Path(__file__).resolve().parents[1]
     try:
         examples = collect_examples(root, args.path)
@@ -324,19 +421,9 @@ def main() -> int:
                 requirement = f"\t{example.requires}" if example.requires else ""
                 print(f"{example.identifier}\t{example.standard}\t{example.source.relative_to(root)}{requirement}")
             return 0
-        passed = skipped = 0
-        for example in examples:
-            status = verify_one(example, args.compiler)
-            if status == "passed":
-                passed += 1
-                print(f"PASS {example.identifier}")
-            else:
-                skipped += 1
-                reason = status.removeprefix("skipped")
-                print(f"SKIP {example.identifier}{reason}")
-        print(f"verified with {args.compiler}: {passed} passed, {skipped} skipped")
+        verify_examples(examples, args.compiler, args.jobs)
         return 0
-    except VerificationError as error:
+    except (VerificationError, OSError, UnicodeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
 

@@ -18,4 +18,4 @@ jobs:
       - name: Test example verifier
         run: python3 -m unittest discover -s tools -p 'test_*.py'
       - name: Compile and run Markdown examples
-        run: python3 -u tools/verify_examples.py --compiler '${{ matrix.compiler }}'
+        run: python3 -u tools/verify_examples.py --jobs 2 --compiler '${{ matrix.compiler }}'
