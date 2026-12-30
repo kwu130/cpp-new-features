@@ -37,7 +37,7 @@ std::sort(std::execution::par, values.begin(), values.end());
 
 验证示例有意使用 `seq`，先展示策略重载的形状并保持确定输出。将它改为并行策略之前，必须重新审查 Lambda 的所有共享状态和异常路径。
 
-```cpp example id="cpp17-execution-policies" std="c++17" file="main.cpp" kind="single" compilers="gcc" output="1 4 9 16"
+```cpp example id="cpp17-execution-policies" std="c++17" file="main.cpp" kind="single" compilers="all" requires="__cpp_lib_parallel_algorithm>=201603" output="1 4 9 16"
 #include <algorithm>
 #include <execution>
 #include <iostream>
@@ -55,7 +55,7 @@ int main() {
 
 程序输出 `1 4 9 16`。输入与输出范围相同是该 `transform` 形式允许的用法，每次调用只读写当前元素。替换为并行策略前，回调必须避免数据竞争、锁顺序问题和对执行顺序的依赖；实际收益需通过基准测试确认。
 
-该示例由 CI 的 GCC/libstdc++ 任务验证。部分 libc++ 发行版本尚未提供标准执行策略，因此 Apple Clang 验证任务会明确跳过本例。
+CI 在 GCC 和 Clang 上分别运行同一段源码，两者都使用 libstdc++ 16。本地运行时，验证器在 C++17 模式下检查 `__cpp_lib_parallel_algorithm >= 201603`。标准库没有声明这项能力时显示 `SKIP`。
 
 ## 执行策略的语义
 
@@ -137,7 +137,7 @@ int main() {
 
 ## 可移植性与工程落地
 
-C++17 规定 API，不意味着所有同年代标准库都完整实现。编译器前端支持 `-std=c++17` 与 `<execution>` 后端成熟度是两件事。仓库将此示例限定 GCC 参考任务，正是把工具链边界显式纳入验证。
+C++17 规定 API，不意味着所有同年代标准库都完整实现。编译器前端支持 `-std=c++17` 与 `<execution>` 后端成熟度是两件事。即使同样使用 Clang，搭配不同版本的 libc++ 或 libstdc++ 也可能得到不同的探测结果。
 
 引入策略重载的推荐顺序是：先让传统顺序算法正确且无隐藏副作用；为回调建立线程安全和异常契约；使用 `seq` 验证重载；再基准 `par`；只有操作满足更严格约束时才尝试 `par_unseq`。每一步都运行竞态检测和结果一致性测试。
 
@@ -166,9 +166,8 @@ C++17 规定 API，不意味着所有同年代标准库都完整实现。编译�
 
 ```shell
 python3 tools/verify_examples.py --compiler g++ --path docs/cpp17/parallel-algorithms.md
+python3 tools/verify_examples.py --compiler clang++ --path docs/cpp17/parallel-algorithms.md
 ```
-
-本篇示例限定真正的 GCC 工具链；Clang 验证会报告跳过，不能计为通过。
 
 ## 权威资料
 

@@ -193,8 +193,6 @@ def block_metadata(path: Path, block: CodeBlock) -> tuple[int, dict[str, str]]:
     kind = metadata["kind"]
     if kind not in EXAMPLE_FILES:
         raise VerificationError(f"{path}:{line}: unknown kind {kind!r}")
-    if kind == "modules" and metadata["compilers"] == "clang":
-        raise VerificationError(f"{path}:{line}: modules cannot be verified with clang only")
     if metadata["file"] not in EXAMPLE_FILES[kind]:
         raise VerificationError(f"{path}:{line}: invalid filename {metadata['file']!r} for {kind}")
     if "requires" in metadata and not REQUIREMENT_RE.fullmatch(metadata["requires"]):
@@ -338,10 +336,17 @@ def compile_example(example: Example, compiler: str, family: str, work: Path) ->
         link_flags = stacktrace_link_flags(compiler, example.standard)
 
     if example.kind == "modules":
-        common.append("-fmodules-ts")
+        if family == "clang":
+            common.append("-fcxx-modules")
+            interface = ["-fmodule-output=math.pcm"]
+            importer = ["-fmodule-file=math=math.pcm"]
+        else:
+            common.append("-fmodules-ts")
+            interface = ["-x", "c++"]
+            importer = []
         commands = [
-            common + ["-x", "c++", "-c", "math.cppm", "-o", "math.o"],
-            common + ["main.cpp", "math.o", *link_flags, "-o", str(executable)],
+            common + interface + ["-c", "math.cppm", "-o", "math.o"],
+            common + importer + ["main.cpp", "math.o", *link_flags, "-o", str(executable)],
         ]
     else:
         commands = [common + ["main.cpp", "-pthread", *link_flags, "-o", str(executable)]]
@@ -360,8 +365,6 @@ def verify_one(example: Example, compiler: str) -> str:
         family = compiler_family(compiler)
         if example.compilers not in {"all", family}:
             return f"skipped (requires {example.compilers})"
-        if example.kind == "modules" and family != "gcc":
-            return "skipped (requires gcc)"
         if example.requires and not supports_feature(compiler, example.standard, example.requires):
             return f"skipped (requires {example.requires})"
 

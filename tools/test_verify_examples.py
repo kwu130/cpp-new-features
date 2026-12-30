@@ -53,6 +53,21 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(link.args[0][-1], execute.args[0][0])
         self.assertEqual(execute.kwargs["timeout"], 10)
 
+    def test_clang_builds_and_imports_pcm_before_running_module_example(self):
+        self.example.kind = "modules"
+        self.example.files["math.cppm"] = "export module math;\n"
+        with patch.object(verifier, "compiler_family", return_value="clang"), \
+                patch.object(verifier, "run_command", return_value=self.success) as run:
+            self.assertEqual(verifier.verify_one(self.example, "clang++"), "passed")
+        interface, link, execute = run.call_args_list
+        self.assertIn("-fmodule-output=math.pcm", interface.args[0])
+        self.assertIn("-fmodule-file=math=math.pcm", link.args[0])
+        for command in (interface, link):
+            self.assertIn("-fcxx-modules", command.args[0])
+            self.assertNotIn("-fmodules-ts", command.args[0])
+            self.assertIn("math.o", command.args[0])
+        self.assertEqual(link.args[0][-1], execute.args[0][0])
+
     def test_serial_mode_stops_at_first_failure(self):
         with patch.object(verifier, "verify_one", side_effect=verifier.VerificationError("bad output")) as verify, \
                 self.assertRaisesRegex(verifier.VerificationError, "bad output"):

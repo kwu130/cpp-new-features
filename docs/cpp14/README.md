@@ -38,7 +38,7 @@ python3 tools/verify_examples.py --compiler clang++ --path docs/cpp14
 python3 tools/verify_examples.py --compiler g++ --path docs/cpp14
 ```
 
-普通示例要求 GCC 与 Clang；请用 `--version` 确认编译器身份。GCC 专用示例在 Clang 下跳过，属于未验证项。
+CI 要求 GCC 与 Clang 分别通过本版全部示例。请用 `--version` 确认本地编译器身份。
 
 ## 特性覆盖矩阵
 

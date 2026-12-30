@@ -6,7 +6,7 @@ C++17 是一次覆盖面很广的标准更新。它一方面让泛型与日常�
 
 ## 如何使用本专题
 
-所有标记为 `cpp` 的示例都由仓库验证器提取，并以 `-std=c++17 -Wall -Wextra -pedantic` 编译运行。普通示例同时面向 GCC 与 Clang；并行算法示例受本地标准库实现影响，由现有 Ubuntu CI 的 GCC 矩阵分支验证。
+所有标记为 `cpp` 的示例都由仓库验证器提取，并以 `-std=c++17 -Wall -Wextra -pedantic` 编译运行。并行算法示例依赖标准库的执行策略重载，本地缺少相关特性宏时会明确跳过。
 
 学习时不要只记新名字。C++17 中最容易出错的地方往往是边界：结构化绑定是否复制、纯右值与 NRVO 是否属于同一保证、视图是否悬空、并行回调是否允许重排，以及 PMR 资源是否比容器活得更久。
 
@@ -53,7 +53,7 @@ python3 tools/verify_examples.py --compiler clang++ --path docs/cpp17
 python3 tools/verify_examples.py --compiler g++ --path docs/cpp17
 ```
 
-普通示例要求 GCC 与 Clang；请用 `--version` 确认编译器身份。GCC 专用示例在 Clang 下跳过，属于未验证项。
+CI 要求 GCC 与 Clang 分别通过本版全部示例。请用 `--version` 确认本地编译器身份。
 
 ## 特性覆盖矩阵
 

@@ -44,9 +44,9 @@
 元数据位于 Markdown 围栏信息字符串中，渲染时不会进入正文；`cpp` 必须保持为第一个字段，以便渲染器继续识别 C++ 语法高亮。旧的 HTML 注释元数据仅由验证器兼容读取，不得用于新增或修改的示例。
 
 - `id` 在仓库内唯一；多文件示例通过相同 ID 和不同 `file` 组成一组。
-- `kind="single"` 只接受 `main.cpp`。本仓库的 `kind="modules"` 示例由同一篇文档里的 `math.cppm` 和 `main.cpp` 组成，两处除 `file` 外的元数据须一致。Modules 构建使用 GCC，不能限定为仅 Clang。未知字段会报错，以免拼错 `output` 或 `requires` 导致漏检。
+- `kind="single"` 只接受 `main.cpp`。本仓库的 `kind="modules"` 示例由同一篇文档里的 `math.cppm` 和 `main.cpp` 组成，两处除 `file` 外的元数据须一致。GCC 和 Clang 各自构建模块接口与对象文件。未知字段会报错，以免拼错 `output` 或 `requires` 导致漏检。
 - `std` 只能是 `c++11`、`c++14`、`c++17`、`c++20` 或 `c++23`。
-- `compilers="all"` 表示同时面向 GCC 与 Clang，能力满足时都必须通过；缺少声明能力时须如实记录跳过。工具链敏感示例可以指定 `gcc`。
+- `compilers="all"` 表示同时面向 GCC 与 Clang，能力满足时都必须通过；缺少声明能力时须如实记录跳过。仓库内的示例都应使用 `all`。限定单个编译器会导致另一项覆盖检查失败。
 - 支持尚不普遍的能力可以声明 `requires="__cpp_lib_expected>=202202"`，只允许一个标准特性测试宏的最低值比较。验证器在对应标准模式下包含 `<version>` 探测；不满足时明确跳过，不能计作通过。门槛须对应示例实际使用的接口：expected 基础为 202202，串联操作为 202211。不能为绕过真实编译错误随意添加要求，或用 fallback 替换要验证的特性。
 - `__cpp_lib_stacktrace` 满足后，验证器还会识别实际标准库；使用 libstdc++ 时查找并链接其栈回溯支持库。Clang 也可能使用 libstdc++，不能按编译器名称直接跳过链接依赖；库缺失仍应报错。
 - 对声明 `__cpp_lib_forward_like` 的 Clang 示例，验证器使用 `-fno-builtin-std-forward_like` 避免内建优化绕过标准库返回类型推导。此兼容选项不修改标准版本、警告或检查内容，背景见[对应专题](docs/cpp23/utility-and-bit.md)。
@@ -65,10 +65,27 @@ python3 tools/verify_examples.py --compiler clang++ --jobs 4
 python3 tools/verify_examples.py --compiler g++ --jobs 4
 ```
 
-确认 `g++ --version` 显示真正的 GCC；Apple Clang 的别名不能算作 GCC 验证。工具链专用示例的跳过项必须如实报告。验证器检查正文中行内相对链接的目标文件，以及本页和跨页的 `#` 式标题锚点。复杂 Markdown 和自定义 HTML 仍需检查实际渲染效果。
+确认 `g++ --version` 显示真正的 GCC；Apple Clang 的别名不能算作 GCC 验证。本地跳过的示例必须如实报告。验证器检查正文中行内相对链接的目标文件，以及本页和跨页的 `#` 式标题锚点。复杂 Markdown 和自定义 HTML 仍需检查实际渲染效果。
 
 需要保留逐项结果时，给验证命令加上 `--report results.json`。验证成功后会写入一行 JSON，键为示例 ID，值为 `passed` 或带原因的 `skipped (requires ...)`。验证失败时不写入新报告，请先检查退出码。
 
-CI 并行运行 Ubuntu 默认的 GCC、Clang 全量验证以及 GCC 16 的 C++23 补测。`tools/check_coverage.py` 将三份报告与本次提交的示例清单核对，在运行摘要列出跳过项。报告缺失、清单不一致或某个 ID 没有一次通过都会使检查失败。遇到共同跳过时，应核查特性宏和工具链支持，保留原有的编译与输出检查。
+CI 在两个独立任务中运行全仓示例。`tools/check_coverage.py` 分别将 GCC 和 Clang 的报告与本次提交的完整示例清单核对。任意一方缺失报告、清单不一致或有跳过项，覆盖检查都会失败。排查时先查看运行摘要中的示例 ID 和所需特性宏，保留原有标准版本和编译、输出检查。
+
+## 复现 CI 工具链
+
+在仓库根目录运行以下命令。示例使用只读挂载，编译产物留在容器临时目录。两个编译器都使用 Debian 提供的 libstdc++ 16。CI 固定编译器主版本，补丁版本随软件源更新。
+
+```shell
+docker run --rm -v "$PWD:/src:ro" -w /src debian:forky-slim sh -ec '
+  apt-get update -qq
+  apt-get install -y --no-install-recommends python3 g++-16 clang-23 libstdc++-16-dev
+  for compiler in g++-16 clang++-23; do
+    "$compiler" --version
+    python3 tools/verify_examples.py --compiler "$compiler" --jobs 2
+  done
+'
+```
+
+检查两次统计都显示 `0 skipped`。只排查某个专题时，在验证命令末尾追加 `--path` 和对应路径。
 
 提交信息使用英文 Conventional Commits 风格。

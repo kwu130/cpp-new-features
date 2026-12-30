@@ -28,7 +28,7 @@ import geometry;              // 使用模块
 
 模块接口单元：
 
-```cpp example id="cpp20-modules" std="c++20" file="math.cppm" kind="modules" compilers="gcc" output="42"
+```cpp example id="cpp20-modules" std="c++20" file="math.cppm" kind="modules" compilers="all" output="42"
 export module math;
 
 export int add(int left, int right) {
@@ -38,7 +38,7 @@ export int add(int left, int right) {
 
 导入模块的程序：
 
-```cpp example id="cpp20-modules" std="c++20" file="main.cpp" kind="modules" compilers="gcc" output="42"
+```cpp example id="cpp20-modules" std="c++20" file="main.cpp" kind="modules" compilers="all" output="42"
 import math;
 
 #include <iostream>
@@ -48,7 +48,7 @@ int main() {
 }
 ```
 
-程序输出 `42`。验证器在 GCC 任务中先以 `-fmodules-ts` 构建接口单元和 BMI，再编译、链接并运行调用程序。Apple Clang 与 GCC 的模块产物和命令行并不兼容，因此本例明确由 GCC CI 验证。
+程序输出 `42`。GCC 和 Clang 分别构建模块，再编译、链接并运行调用程序。两者使用相同的源文件，各自生成独立的模块产物。
 
 模块边界应围绕稳定接口设计；不要机械地把每个旧头文件一对一转换为模块。
 
@@ -112,7 +112,14 @@ Modules 优化的是声明传播和依赖隔离，不自动解决模板实例化
 
 编译器必须先处理被导入模块的接口并生成 BMI，再编译导入者，因此构建系统需要扫描 import 依赖并按拓扑顺序调度。与头文件依赖只靠时间戳不同，Modules 需要理解编译命令、模块名到源文件/BMI 的映射。
 
-示例验证器先编译 `math.cppm`，生成 GCC 模块缓存和对象文件，然后编译导入者并链接。Clang、GCC、MSVC 的命令、扩展名和缓存管理不同，这也是必须由构建系统封装的原因。
+验证器在独立的临时目录里完成两步构建。
+
+| 阶段 | GCC | Clang |
+| --- | --- | --- |
+| 编译 `math.cppm` | `-fmodules-ts -x c++` 生成模块缓存和 `math.o` | `-fcxx-modules -fmodule-output=math.pcm` 同时生成 `math.pcm` 和 `math.o` |
+| 编译 `main.cpp` 并链接 | `-fmodules-ts` 从缓存读取模块接口，链接 `math.o` | `-fcxx-modules -fmodule-file=math=math.pcm` 指定接口文件，链接 `math.o` |
+
+在 Clang 的命令中，第一个 `math` 对应 `import math;` 中的模块名，`math.pcm` 是编译器要读取的文件。链接时仍要传入 `math.o`，其中包含 `add` 的实现。
 
 ### 扫描、编译和链接是不同阶段
 
@@ -176,7 +183,7 @@ CI 除干净构建外还应测试增量场景：只改实现是否避免重编�
 
 GCC 的 `-fmodules-ts`、Clang 的标准 C++ Modules 驱动方式与 MSVC 流程在文件识别、BMI 路径和标准库 header unit 上都有差异。项目文档应记录精确编译器版本与构建命令，而不是只写“支持 C++20”。
 
-本仓库的示例刻意使用最小接口单元和导入者，并在 GCC CI 真实生成模块缓存、对象、可执行文件再运行。它验证语言链路，但不代表生产构建系统、分区和第三方依赖已具备可移植方案。
+本仓库的示例刻意使用最小接口单元和导入者，并在 GCC 和 Clang 任务中分别生成模块接口、对象和可执行文件再运行。它验证语言链路，但不代表生产构建系统、分区和第三方依赖已具备可移植方案。
 
 ## 模块单元速查
 
@@ -213,12 +220,13 @@ GCC 的 `-fmodules-ts`、Clang 的标准 C++ Modules 驱动方式与 MSVC 流程
 
 ```shell
 python3 tools/verify_examples.py --compiler g++ --path docs/cpp20/modules.md
+python3 tools/verify_examples.py --compiler clang++ --path docs/cpp20/modules.md
 ```
-
-本篇示例限定真正的 GCC 工具链；Clang 验证会报告跳过，不能计为通过。
 
 ## 权威资料
 
+- [GCC 模块构建选项](https://gcc.gnu.org/onlinedocs/gcc/C_002b_002b-Modules.html)
+- [Clang 标准 C++ 模块构建与 BMI](https://clang.llvm.org/docs/StandardCPlusPlusModules.html)
 - [P1103R3：Modules](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2019/p1103r3.pdf)
 - [工作草案：Modules](https://eel.is/c++draft/module)
 - [CPP20 版本变化或工作草案总览](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2020/p2131r0.html)

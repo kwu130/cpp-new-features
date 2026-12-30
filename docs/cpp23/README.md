@@ -64,16 +64,9 @@ python3 tools/verify_examples.py --compiler g++ --path docs/cpp23
 
 ## 如何确认哪些示例真正运行过
 
-[Verify examples](https://github.com/kwu130/cpp-new-features/actions/workflows/verify-examples.yml) 保留 Ubuntu 默认 GCC 和 Clang 的全量检查，并用 `gcc:16` 容器单独验证本版全部示例。打开某次运行的「示例覆盖情况」，可以看到每套工具链的通过数、跳过数和逐项原因。
+[Verify examples](https://github.com/kwu130/cpp-new-features/actions/workflows/verify-examples.yml) 使用 GCC 16 和 Clang 23 分别验证本版全部示例。两个任务使用相同的 libstdc++ 16，因此更换为 libc++ 后的本地结果可能不同。可以用 Docker [复现 CI 工具链](../../CONTRIBUTING.md#复现-ci-工具链)。
 
-例如，默认两套工具链都没有声明 `__cpp_lib_mdspan >= 202207` 时，先看 GCC 16 一栏。只有成功编译、链接、运行并符合输出要求才算覆盖。三套工具链都跳过同一个示例时，覆盖检查会失败。某套工具链声明支持却验证失败时，其他工具链的成功也不能抵消这个错误。
-
-本机安装了 Docker 时，可在仓库根目录复现补测：
-
-```shell
-docker run --rm -v "$PWD:/src:ro" -w /src gcc:16 \
-  python3 tools/verify_examples.py --compiler g++ --jobs 2 --path docs/cpp23
-```
+打开某次运行的「示例覆盖情况」查看两个编译器的通过数和跳过数。例如，某一方没有声明 `__cpp_lib_mdspan >= 202207` 时，该示例会标为跳过，覆盖检查会失败。只有两方都完成编译、链接、运行和输出检查才算通过。
 
 ## 学习完成标准
 

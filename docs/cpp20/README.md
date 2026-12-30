@@ -6,7 +6,7 @@ C++20 是现代 C++ 的又一次大型升级。Concepts 与 Ranges 重塑泛型�
 
 ## 如何使用本专题
 
-所有标记为 `cpp` 的示例均由验证器以 `-std=c++20 -Wall -Wextra -pedantic` 提取、编译和运行。普通示例面向 GCC 与 Clang；Modules 使用多文件示例，由现有 Ubuntu CI 的 GCC 矩阵分支按工具链实际构建 BMI、对象文件和最终程序。
+所有标记为 `cpp` 的示例均由验证器以 `-std=c++20 -Wall -Wextra -pedantic` 提取、编译和运行。Modules 使用多文件示例，GCC 与 Clang 分别构建 BMI、对象文件和最终程序。
 
 C++20 的几个大特性不能只靠语法记忆：Concepts 仍有语义要求，View 常不拥有源，协程返回类型决定帧生命周期，Modules 需要构建系统先理解依赖。建议先完成前两阶段，再学习架构级专题。
 
@@ -58,7 +58,7 @@ python3 tools/verify_examples.py --compiler clang++ --path docs/cpp20
 python3 tools/verify_examples.py --compiler g++ --path docs/cpp20
 ```
 
-普通示例要求 GCC 与 Clang；请用 `--version` 确认编译器身份。GCC 专用示例在 Clang 下跳过，属于未验证项。
+CI 要求 GCC 与 Clang 分别通过本版全部示例。请用 `--version` 确认本地编译器身份。
 
 ## 特性覆盖矩阵
 

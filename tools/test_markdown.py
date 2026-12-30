@@ -52,7 +52,6 @@ class MarkdownTests(unittest.TestCase):
             (META + ' requires="broken"', "feature macro"),
             (META + ' id="twice"', "duplicate metadata"),
             (META.replace("single", "typo"), "unknown kind"),
-            (META.replace("single", "modules").replace("all", "clang"), "clang only"),
             (META.replace("main.cpp", "../main.cpp"), "invalid filename"),
             (META.replace("demo", "../demo"), "invalid example ID"),
             (META.replace("c++20", "c++99"), "unsupported standard"),

@@ -35,9 +35,9 @@
 
 ## 示例保证
 
-仓库中的每个 C++ 代码围栏都会由 `tools/verify_examples.py` 提取。普通示例同时面向 GCC 和 Clang 编译运行，GitHub Actions 会在每次推送和 Pull Request 时执行全量检查。C++23 中支持不普遍的示例按特性测试宏检查能力，缺少能力会明确跳过；支持后的编译、链接、运行或输出错误仍会导致验证失败。
+仓库中的每个 C++ 代码围栏都会由 `tools/verify_examples.py` 提取。普通示例同时面向 GCC 和 Clang 编译运行，GitHub Actions 会在每次推送和 Pull Request 时执行全量检查。本地验证会按特性测试宏检查标准库能力，缺少能力会明确跳过。编译、链接、运行或输出错误都会导致验证失败。
 
-在 [Verify examples](https://github.com/kwu130/cpp-new-features/actions/workflows/verify-examples.yml) 的运行摘要里查看「示例覆盖情况」。Ubuntu 默认 GCC 和 Clang 检查全仓，另用 GCC 16 检查 `docs/cpp23`。摘要逐项列出跳过原因和补测结果。每组示例至少要在一套工具链上通过，任何实际编译或运行失败仍会阻止 CI 通过。
+在 [Verify examples](https://github.com/kwu130/cpp-new-features/actions/workflows/verify-examples.yml) 的运行摘要里查看「示例覆盖情况」。GCC 16 和 Clang 23 各自检查全仓。**两个编译器都必须通过全部示例**，任一方跳过一组就会导致覆盖检查失败。两个任务都使用 libstdc++ 16，结果不代表 libc++ 的支持程度。
 
 运行 `--list` 即可检查示例元数据、文件分组、相对链接和 Markdown 章节锚点，无需安装 C++ 编译器。
 
@@ -52,7 +52,9 @@ python3 tools/verify_examples.py --compiler g++ --jobs 4
 
 `--path` 同样接受版本目录，例如 `--path docs/cpp20`。默认逐组验证，`--jobs 4` 最多同时验证四组，结果仍按文档顺序显示。内存有限时可以调小并行数。
 
-验证器使用各示例指定的 C++ 标准，核对退出状态和声明的输出。GCC 专用的并行算法与 Modules 示例会在 Clang 下跳过；macOS 上名为 `g++` 的命令也可能是 Apple Clang，运行前用 `--version` 确认，不能把两次 Clang 验证当作双编译器验证。
+验证器使用各示例指定的 C++ 标准，核对退出状态和声明的输出。并行算法按标准库能力探测，Modules 由两个编译器分别构建。macOS 上名为 `g++` 的命令也可能是 Apple Clang，运行前用 `--version` 确认，不能把两次 Clang 验证当作双编译器验证。
+
+在其他系统上可以用 Docker [复现 CI 工具链](CONTRIBUTING.md#复现-ci-工具链)。
 
 ## 特性速查
 
